@@ -3,6 +3,8 @@ import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import './App.css'
 
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000'
+
 function App() {
   const [query, setQuery] = useState('')
   const [date, setDate] = useState(() => {
@@ -35,7 +37,7 @@ function App() {
     setMode('')
 
     try {
-      const response = await fetch('http://localhost:3000/api/chat', {
+      const response = await fetch(`${API_URL}/api/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -60,7 +62,7 @@ function App() {
     } catch (err) {
       setError(
         err.message === 'Failed to fetch'
-          ? 'Impossibile raggiungere il server. Controlla che il backend sia avviato.'
+          ? 'Impossibile raggiungere il server. Controlla la connessione.'
           : err.message
       )
     } finally {

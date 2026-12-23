@@ -1,0 +1,19 @@
+# Dipendenze
+**/node_modules/
+
+# Variabili e credenziali
+**/.env
+**/.env.*
+!**/.env.example
+
+# File generati
+**/dist/
+**/build/
+
+# Log
+*.log
+npm-debug.log*
+
+# Sistema
+.DS_Store
+Thumbs.db

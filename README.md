@@ -2,14 +2,17 @@
 
 **Tongue** è un chatbot intelligente progettato per rendere l'informazione giornalistica più accessibile, sintetizzando le notizie in modo chiaro, rapido e comprensibile.
 
+L'utente può selezionare una data e indicare attraverso il linguaggio naturale quali notizie desidera approfondire. Tongue interpreta la richiesta, ricerca gli articoli pertinenti e utilizza l'intelligenza artificiale per elaborarli e restituire una sintesi.
+
 ## Funzionalità
 
 - Ricerca di notizie tramite API GNews.
 - Selezione della data degli articoli.
+- Interpretazione delle richieste formulate in linguaggio naturale.
 - Elaborazione e sintesi delle notizie tramite intelligenza artificiale.
-- Interazione con il chatbot attraverso il linguaggio naturale.
+- Selezione degli articoli pertinenti alla richiesta.
 - Visualizzazione delle fonti giornalistiche.
-- Persistenza delle conversazioni e dei messaggi tramite MySQL.
+- Persistenza delle conversazioni e dei messaggi tramite TiDB Cloud.
 
 ## Tecnologie utilizzate
 
@@ -21,12 +24,19 @@
 **Backend**
 - Node.js
 - Express
-- MySQL
+- MySQL2
 - GNews API
 
 **Intelligenza artificiale**
-- Ollama
-- Llama 3.1 8B
+- Cloudflare Workers AI
+- Meta Llama 3.2 11B Vision Instruct
+
+**Database**
+- TiDB Cloud
+
+**Deployment**
+- Netlify (frontend)
+- Render (backend)
 
 ## Struttura del progetto
 
@@ -59,7 +69,25 @@ cd backend
 npm install
 ```
 
-Configurare il file `.env` con le credenziali MySQL e la chiave API GNews.
+Creare un file `.env` nella cartella `backend` e configurare le seguenti variabili:
+
+```env
+PORT=3000
+
+DB_HOST=indirizzo_database
+DB_PORT=4000
+DB_USER=utente_database
+DB_PASSWORD=password_database
+DB_NAME=tongue
+DB_SSL=true
+
+GNEWS_API_KEY=chiave_api_gnews
+
+CLOUDFLARE_ACCOUNT_ID=account_id
+CLOUDFLARE_API_TOKEN=token_cloudflare
+```
+
+Sostituire i valori di esempio con le proprie credenziali.
 
 ### 3. Frontend
 
@@ -80,18 +108,30 @@ npm run dev
 
 ### 5. Intelligenza artificiale
 
-Installare Ollama e scaricare il modello:
+L'applicazione utilizza Cloudflare Workers AI per elaborare le richieste e generare le sintesi. Non è necessario installare Ollama o scaricare modelli localmente.
 
-```bash
-ollama pull llama3.1:8b
-```
+Per utilizzare il servizio è necessario configurare le credenziali Cloudflare nelle variabili d'ambiente del backend.
 
-Avviare Ollama prima di utilizzare il chatbot.
+## Versione online
+
+**Applicazione web:**
+
+https://tongue-ia.netlify.app/
+
+**Backend:**
+
+https://tongue-ia.onrender.com
+
+**Repository GitHub:**
+
+https://github.com/raffmilo00-byte/tongue-ia
 
 ## Configurazione
 
-Le credenziali e le chiavi API devono essere configurate localmente tramite variabili d'ambiente e non devono essere pubblicate su GitHub.
+Le credenziali e le chiavi API devono essere configurate tramite variabili d'ambiente e non devono essere pubblicate su GitHub.
+
+Il file `.env` deve rimanere escluso dal controllo versione tramite `.gitignore`.
 
 ## Autore
 
-Progetto realizzato nell'ambito di un'attività formativa di sviluppo web e integrazione dell'intelligenza artificiale.
+Progetto realizzato da **Raffaele Milo** nell'ambito di un'attività formativa di sviluppo web e integrazione dell'intelligenza artificiale.

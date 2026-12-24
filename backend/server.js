@@ -65,7 +65,7 @@ app.get("/api/news", async (req, res) => {
   }
 });
 
-// Classifica la richiesta
+// Classificazione di ripiego se l'interpretazione AI non funziona
 function classifyIntent(message) {
   const text = message
     .toLowerCase()
@@ -113,7 +113,10 @@ function classifyIntent(message) {
     /\bfammi un riepilogo\b/,
     /\bfammi un riassunto\b/,
     /\bcerca le notizie\b/,
-    /\btrova le notizie\b/
+    /\btrova le notizie\b/,
+    /\bcercami\b/,
+    /\btrovami\b/,
+    /\baggiornami\b/
   ];
 
   if (newsPatterns.some(pattern => pattern.test(text))) {
@@ -129,12 +132,43 @@ function classifyIntent(message) {
   return "GENERAL";
 }
 
+// Estrae l'argomento dalla richiesta se l'AI non è disponibile
+function extractSearchTopic(message) {
+  let query = message
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[?!.,;:]/g, " ");
+
+  const phrasesToRemove = [
+    /\b(per favore|per piacere)\b/g,
+    /\b(cercami|cerca|trovami|trova|ricerca|ricercami)\b/g,
+    /\b(vorrei sapere|vorrei conoscere|voglio sapere|voglio conoscere)\b/g,
+    /\b(mi puoi dire|puoi dirmi|mi dici|dimmi)\b/g,
+    /\b(fammi un riepilogo|fammi un riassunto|fammi sapere)\b/g,
+    /\b(le principali notizie|le ultime notizie|le notizie principali)\b/g,
+    /\b(le notizie|la notizia|gli aggiornamenti|gli sviluppi)\b/g,
+    /\b(principali|importanti|ultime|recenti|attuali)\b/g,
+    /\b(sulla|sulle|sullo|sugli|sul|sui|del|della|delle|dello|degli|dei)\b/g,
+    /\b(il|lo|la|i|gli|le|un|una|uno|di|da|in|su|per|a|e|che)\b/g,
+    /\b(ad esempio|per esempio)\b/g
+  ];
+
+  for (const phrase of phrasesToRemove) {
+    query = query.replace(phrase, " ");
+  }
+
+  query = query
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return query || message.trim();
+}
+
 // Funzione per inviare richieste a Cloudflare Workers AI
 async function askCloudflare(messages, format = null) {
   if (!CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) {
-    throw new Error(
-      "Credenziali Cloudflare mancanti nelle variabili d'ambiente."
-    );
+    throw new Error("Credenziali Cloudflare mancanti nel file .env");
   }
 
   const requestBody = {
@@ -150,60 +184,17 @@ async function askCloudflare(messages, format = null) {
     };
   }
 
-  let response;
-  let lastError;
+  const response = await fetch(CLOUDFLARE_URL, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${CLOUDFLARE_API_TOKEN}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(90000)
+  });
 
-  // Tre tentativi in caso di problemi temporanei di rete
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      response = await fetch(CLOUDFLARE_URL, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${CLOUDFLARE_API_TOKEN}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(requestBody),
-        signal: AbortSignal.timeout(90000)
-      });
-
-      break;
-
-    } catch (error) {
-      lastError = error;
-
-      console.error(
-        `Errore connessione Cloudflare (tentativo ${attempt}/3):`,
-        error.message,
-        error.cause?.message || ""
-      );
-
-      if (attempt < 3) {
-        await new Promise(resolve =>
-          setTimeout(resolve, attempt * 1500)
-        );
-      }
-    }
-  }
-
-  if (!response) {
-    throw new Error(
-      `Impossibile raggiungere Cloudflare dopo 3 tentativi: ${
-        lastError?.cause?.message ||
-        lastError?.message ||
-        "Errore di rete"
-      }`
-    );
-  }
-
-  let data;
-
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(
-      `Cloudflare ha restituito una risposta non valida (HTTP ${response.status}).`
-    );
-  }
+  const data = await response.json();
 
   if (!response.ok || data.success === false) {
     const errorMessage = data.errors
@@ -211,9 +202,7 @@ async function askCloudflare(messages, format = null) {
       .join("; ");
 
     throw new Error(
-      `Errore Cloudflare AI (${response.status}): ${
-        errorMessage || "Richiesta non riuscita"
-      }`
+      `Errore Cloudflare AI (${response.status}): ${errorMessage || "Richiesta non riuscita"}`
     );
   }
 
@@ -227,6 +216,97 @@ async function askCloudflare(messages, format = null) {
   }
 
   return content;
+}
+
+// Interpreta la richiesta e ricava l'argomento da cercare
+async function interpretUserRequest(message) {
+  try {
+    const result = await askCloudflare([
+      {
+        role: "system",
+        content: `Sei il sistema che interpreta le richieste degli utenti di Tongue.
+
+Devi capire se l'utente vuole cercare notizie oppure ricevere una spiegazione generale.
+
+REGOLE:
+- NEWS: quando l'utente chiede notizie, aggiornamenti, avvenimenti, sviluppi recenti o informazioni di attualità.
+- GENERAL: quando l'utente chiede spiegazioni, definizioni o informazioni generali non legate a una ricerca giornalistica.
+- Interpreta il significato della frase, non limitarti a cercare parole specifiche.
+- Per NEWS, estrai un argomento breve e concreto da utilizzare su un motore di ricerca giornalistico.
+- Elimina formule introduttive come "cercami", "vorrei sapere", "fammi un riepilogo".
+- Mantieni il tema centrale e i riferimenti geografici.
+- Non inventare argomenti.
+
+ESEMPI:
+
+"Cercami le principali notizie sulla politica italiana"
+{"intent":"NEWS","searchQuery":"politica italiana"}
+
+"Vorrei sapere gli ultimi sviluppi del governo"
+{"intent":"NEWS","searchQuery":"governo italiano"}
+
+"Che cosa è successo oggi in Italia?"
+{"intent":"NEWS","searchQuery":"notizie Italia"}
+
+"Spiegami come funziona il Parlamento"
+{"intent":"GENERAL","searchQuery":""}
+
+"Qual è la differenza tra Camera e Senato?"
+{"intent":"GENERAL","searchQuery":""}
+
+Restituisci esclusivamente JSON valido:
+{"intent":"NEWS oppure GENERAL","searchQuery":"argomento"}`
+      },
+      {
+        role: "user",
+        content: message
+      }
+    ], "json");
+
+    const jsonMatch = result.match(/\{[\s\S]*\}/);
+
+    if (!jsonMatch) {
+      throw new Error("Risposta AI priva di JSON valido.");
+    }
+
+    const parsed = JSON.parse(jsonMatch[0]);
+
+    if (!["NEWS", "GENERAL"].includes(parsed.intent)) {
+      throw new Error("Tipo di richiesta non riconosciuto.");
+    }
+
+    if (
+      parsed.intent === "NEWS" &&
+      (typeof parsed.searchQuery !== "string" ||
+        !parsed.searchQuery.trim())
+    ) {
+      throw new Error("Argomento di ricerca non valido.");
+    }
+
+    return {
+      intent: parsed.intent,
+      searchQuery:
+        parsed.intent === "NEWS"
+          ? parsed.searchQuery.trim()
+          : ""
+    };
+
+  } catch (error) {
+    console.error(
+      "Interpretazione AI non riuscita, utilizzo il sistema di ripiego:",
+      error.message
+    );
+
+    const fallbackIntent = classifyIntent(message);
+
+    return {
+      intent: fallbackIntent,
+      searchQuery:
+        fallbackIntent === "NEWS"
+          ? extractSearchTopic(message)
+          : ""
+    };
+  }
 }
 
 // Seleziona esclusivamente gli articoli realmente pertinenti
@@ -268,7 +348,7 @@ REGOLE OBBLIGATORIE:
 Restituisci esclusivamente JSON nel formato:
 {"relevant":[1,2]}
 
-Se nessun articolo è sufficientemente pertinente, restituisci:
+Se nessun articolo è sufficientemente pertinente:
 {"relevant":[]}
 
 Non aggiungere spiegazioni o testo al di fuori del JSON.`
@@ -282,7 +362,6 @@ ${articleDescriptions}`
       }
     ], "json");
 
-    // Estrae il JSON anche se il modello aggiunge delimitatori
     const jsonMatch = selection.match(/\{[\s\S]*\}/);
 
     if (!jsonMatch) {
@@ -322,7 +401,6 @@ ${articleDescriptions}`
       error.message
     );
 
-    // In caso di errore non vengono utilizzati articoli non verificati.
     return [];
   }
 }
@@ -470,10 +548,14 @@ app.post("/api/chat", async (req, res) => {
       [currentConversationId]
     );
 
-    const intent = classifyIntent(userMessage);
+    // Interpreta la richiesta e ricava l'argomento
+    const interpretation = await interpretUserRequest(userMessage);
+    const intent = interpretation.intent;
+    const searchQuery = interpretation.searchQuery;
 
-    console.log("Richiesta:", userMessage);
+    console.log("Richiesta originale:", userMessage);
     console.log("Modalità selezionata:", intent);
+    console.log("Argomento estratto:", searchQuery);
 
     let assistantMessage;
     let sources = [];
@@ -489,18 +571,21 @@ app.post("/api/chat", async (req, res) => {
               timeZone: "Europe/Rome"
             });
 
+      // Cerca le notizie usando l'argomento estratto
       const articles = await searchNews(
-        userMessage,
+        searchQuery,
         selectedDate
       );
 
       const fallbackUsed = articles.fallbackUsed === true;
 
+      console.log("Argomento GNews:", searchQuery);
       console.log("Articoli ricevuti da GNews:", articles.length);
       console.log("Ricerca con articoli precedenti:", fallbackUsed);
 
+      // Verifica la pertinenza rispetto all'argomento estratto
       const relevantArticles = await filterRelevantArticles(
-        userMessage,
+        searchQuery,
         articles
       );
 
@@ -508,8 +593,9 @@ app.post("/api/chat", async (req, res) => {
 
       if (selectedArticles.length === 0) {
         assistantMessage =
-          `Non abbiamo trovato articoli sufficientemente pertinenti e verificabili sulla tua richiesta per la data ${selectedDate} o tra gli articoli precedenti disponibili. Prova a specificare meglio l'argomento.`;
+          `Non abbiamo trovato articoli sufficientemente pertinenti e verificabili sull'argomento "${searchQuery}" per la data ${selectedDate} o tra gli articoli precedenti disponibili. Prova a specificare meglio l'argomento.`;
       } else {
+        // Mantiene la richiesta originale nel riepilogo
         assistantMessage = await generateNewsSummary(
           userMessage,
           selectedDate,
@@ -619,7 +705,7 @@ app.post("/api/news/summary", async (req, res) => {
       return res.json({
         query: q.trim(),
         date,
-        summary: `Non abbiamo trovato articoli sufficientemente pertinenti e verificabili sulla tua richiesta per la data ${date} o tra gli articoli precedenti disponibili.`,
+        summary: `Non abbiamo trovato articoli sufficientemente pertinenti e verificabili alla tua richiesta per la data ${date} o tra gli articoli precedenti disponibili.`,
         sources: []
       });
     }

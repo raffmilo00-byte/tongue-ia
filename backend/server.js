@@ -13,10 +13,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-const OLLAMA_URL = "http://localhost:11434/api/chat";
-const MODEL = "llama3.1:8b";
+const CLOUDFLARE_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
+const CLOUDFLARE_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN;
 
-// Verifica backend e connessione MySQL
+const MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+
+const CLOUDFLARE_URL = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/${MODEL}`;
+
+// Verifica backend e connessione database
 app.get("/", async (req, res) => {
   try {
     await pool.query("SELECT 1");
@@ -26,7 +30,7 @@ app.get("/", async (req, res) => {
       database: "MySQL connesso correttamente"
     });
   } catch (error) {
-    console.error("Errore MySQL:", error.message);
+    console.error("Errore database:", error.message);
 
     res.status(500).json({
       message: "Errore di connessione al database"
@@ -61,7 +65,7 @@ app.get("/api/news", async (req, res) => {
   }
 });
 
-// Classifica la richiesta senza utilizzare Ollama
+// Classifica la richiesta
 function classifyIntent(message) {
   const text = message
     .toLowerCase()
@@ -125,37 +129,104 @@ function classifyIntent(message) {
   return "GENERAL";
 }
 
-// Funzione per inviare richieste a Ollama
-async function askOllama(messages, format = null) {
+// Funzione per inviare richieste a Cloudflare Workers AI
+async function askCloudflare(messages, format = null) {
+  if (!CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) {
+    throw new Error(
+      "Credenziali Cloudflare mancanti nelle variabili d'ambiente."
+    );
+  }
+
   const requestBody = {
-    model: MODEL,
     messages,
-    stream: false
+    stream: false,
+    max_tokens: 2048,
+    temperature: 0.2
   };
 
-  if (format) {
-    requestBody.format = format;
+  if (format === "json") {
+    requestBody.response_format = {
+      type: "json_object"
+    };
   }
 
-  const response = await fetch(OLLAMA_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(requestBody)
-  });
+  let response;
+  let lastError;
 
-  if (!response.ok) {
-    throw new Error(`Errore Ollama: ${response.status}`);
+  // Tre tentativi in caso di problemi temporanei di rete
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      response = await fetch(CLOUDFLARE_URL, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${CLOUDFLARE_API_TOKEN}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(90000)
+      });
+
+      break;
+
+    } catch (error) {
+      lastError = error;
+
+      console.error(
+        `Errore connessione Cloudflare (tentativo ${attempt}/3):`,
+        error.message,
+        error.cause?.message || ""
+      );
+
+      if (attempt < 3) {
+        await new Promise(resolve =>
+          setTimeout(resolve, attempt * 1500)
+        );
+      }
+    }
   }
 
-  const data = await response.json();
-
-  if (!data.message?.content) {
-    throw new Error("Ollama non ha restituito una risposta valida.");
+  if (!response) {
+    throw new Error(
+      `Impossibile raggiungere Cloudflare dopo 3 tentativi: ${
+        lastError?.cause?.message ||
+        lastError?.message ||
+        "Errore di rete"
+      }`
+    );
   }
 
-  return data.message.content;
+  let data;
+
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(
+      `Cloudflare ha restituito una risposta non valida (HTTP ${response.status}).`
+    );
+  }
+
+  if (!response.ok || data.success === false) {
+    const errorMessage = data.errors
+      ?.map(error => error.message)
+      .join("; ");
+
+    throw new Error(
+      `Errore Cloudflare AI (${response.status}): ${
+        errorMessage || "Richiesta non riuscita"
+      }`
+    );
+  }
+
+  const content =
+    data.result?.choices?.[0]?.message?.content ||
+    data.result?.response ||
+    data.response;
+
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("Cloudflare non ha restituito una risposta valida.");
+  }
+
+  return content;
 }
 
 // Seleziona esclusivamente gli articoli realmente pertinenti
@@ -174,7 +245,7 @@ Data: ${article.publishedAt || "Non disponibile"}
   `).join("\n");
 
   try {
-    const selection = await askOllama([
+    const selection = await askCloudflare([
       {
         role: "system",
         content: `Sei un sistema di verifica della pertinenza delle notizie.
@@ -211,7 +282,14 @@ ${articleDescriptions}`
       }
     ], "json");
 
-    const parsedSelection = JSON.parse(selection);
+    // Estrae il JSON anche se il modello aggiunge delimitatori
+    const jsonMatch = selection.match(/\{[\s\S]*\}/);
+
+    if (!jsonMatch) {
+      throw new Error("La risposta AI non contiene JSON valido.");
+    }
+
+    const parsedSelection = JSON.parse(jsonMatch[0]);
 
     if (!Array.isArray(parsedSelection.relevant)) {
       throw new Error("Formato della selezione AI non valido.");
@@ -270,7 +348,7 @@ async function generateNewsSummary(query, date, articles, fallbackUsed) {
     ? `Non sono state trovate notizie pertinenti pubblicate il ${date}. Gli articoli recuperati sono precedenti a questa data.`
     : `Gli articoli recuperati sono relativi alla data selezionata: ${date}.`;
 
-  const summary = await askOllama([
+  const summary = await askCloudflare([
     {
       role: "system",
       content: `Sei Tongue, un assistente giornalistico italiano.
@@ -445,7 +523,7 @@ app.post("/api/chat", async (req, res) => {
     } else {
       mode = "general";
 
-      assistantMessage = await askOllama([
+      assistantMessage = await askCloudflare([
         {
           role: "system",
           content: `Sei Tongue, un assistente informativo italiano.

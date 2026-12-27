@@ -3,6 +3,17 @@ import logger from "./utils/logger.js";
 
 const GNEWS_URL = "https://gnews.io/api/v4/search";
 
+// Converte la query in parole chiave semplici,
+// evitando errori di sintassi nell'API GNews.
+function normalizeSearchQuery(query) {
+  return String(query || "")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\b(AND|OR|NOT)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function fetchArticles(query, from, to) {
   const apiKey = process.env.GNEWS_API_KEY;
 
@@ -10,7 +21,7 @@ async function fetchArticles(query, from, to) {
     throw new Error("Chiave API GNews non configurata.");
   }
 
-  const searchQuery = String(query || "").trim();
+  const searchQuery = normalizeSearchQuery(query);
 
   if (!searchQuery) {
     throw new Error("La query di ricerca è vuota.");
@@ -153,7 +164,11 @@ export async function searchNews(query, date) {
     throw new Error("Inserisci un argomento da cercare.");
   }
 
-  const searchQuery = query.trim();
+  const searchQuery = normalizeSearchQuery(query);
+
+  if (!searchQuery) {
+    throw new Error("Non è stato possibile ricavare parole chiave valide.");
+  }
 
   let articles;
 

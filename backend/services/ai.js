@@ -128,7 +128,13 @@ export async function askCloudflare(messages) {
     messages,
     stream: false,
     max_completion_tokens: 2048,
-    temperature: 0.2
+    temperature: 0.2,
+
+    // Disattiva il ragionamento interno per ottenere
+    // direttamente il testo necessario all'applicazione.
+    chat_template_kwargs: {
+      enable_thinking: false
+    }
   };
 
   const response = await fetch(cloudflareUrl, {
@@ -184,6 +190,7 @@ export async function askCloudflare(messages) {
       responseKeys: Object.keys(data),
       choiceKeys: Object.keys(result.choices?.[0] || {}),
       messageKeys: Object.keys(result.choices?.[0]?.message || {}),
+      finishReason: result.choices?.[0]?.finish_reason,
       contentType: typeof content,
       contentKeys:
         content && typeof content === "object"

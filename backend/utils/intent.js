@@ -12,7 +12,9 @@ const STOP_WORDS = new Set([
   "anche", "precedenti", "precedente", "passati", "passate",
   "giorni", "date", "data", "pubblicati", "pubblicate",
   "parlami", "dimmi", "fammi", "spiega", "spiegami",
-  "vorrei", "sapere", "informazioni", "aggiornamenti"
+  "vorrei", "sapere", "informazioni", "aggiornamenti",
+  "pertinenti", "riguardo", "riguardanti", "argomento",
+  "approfondisci", "approfondire", "puoi", "per favore"
 ]);
 
 function normalizeText(message) {
@@ -45,7 +47,9 @@ const NEWS_PATTERNS = [
   /cerca(re)? articoli/,
   /cercami articoli/,
   /trova(re)? articoli/,
-  /cerca informazioni su/
+  /cerca informazioni su/,
+  /cerca notizie pertinenti/,
+  /cerca notizie su/
 ];
 
 const FOLLOW_UP_PATTERNS = [
@@ -64,12 +68,51 @@ const FOLLOW_UP_PATTERNS = [
   /approfondire/,
   /dimmi di piu/,
   /cos.altro/,
-  /ci sono altri/
+  /ci sono altri/,
+  /senza limitarti/,
+  /senza limite/,
+  /date passate/,
+  /giorni passati/,
+  /qualsiasi data/
 ];
 
 export function isFollowUpRequest(message) {
   const text = normalizeText(message);
   return FOLLOW_UP_PATTERNS.some(pattern => pattern.test(text));
+}
+
+function extractTopicFromMessage(message) {
+  let text = normalizeText(message);
+
+  // Rimuove le formule introduttive più comuni.
+  text = text
+    .replace(/parlami di/g, " ")
+    .replace(/cerca notizie pertinenti/g, " ")
+    .replace(/cerca notizie/g, " ")
+    .replace(/cerca articoli/g, " ")
+    .replace(/trovami news/g, " ")
+    .replace(/trovami notizie/g, " ")
+    .replace(/notizie pertinenti/g, " ")
+    .replace(/informazioni su/g, " ")
+    .replace(/aggiornamenti su/g, " ");
+
+  return text
+    .split(" ")
+    .filter(word =>
+      word.length > 2 &&
+      !STOP_WORDS.has(word) &&
+      !/^\d+$/.test(word)
+    )
+    .join(" ")
+    .trim();
+}
+
+function hasExplicitNewsIntent(message) {
+  const text = normalizeText(message);
+
+  return NEWS_KEYWORDS.some(keyword =>
+    text.includes(keyword)
+  ) || NEWS_PATTERNS.some(pattern => pattern.test(text));
 }
 
 function getPreviousNewsQuery(history = []) {
@@ -102,33 +145,6 @@ function getPreviousNewsQuery(history = []) {
   return "";
 }
 
-function hasExplicitNewsIntent(message) {
-  const text = normalizeText(message);
-
-  const hasKeyword = NEWS_KEYWORDS.some(keyword =>
-    text.includes(keyword)
-  );
-
-  const hasPattern = NEWS_PATTERNS.some(pattern =>
-    pattern.test(text)
-  );
-
-  return hasKeyword || hasPattern;
-}
-
-function extractTopicFromMessage(message) {
-  return normalizeText(message)
-    .split(" ")
-    .filter(word =>
-      word.length > 2 &&
-      !STOP_WORDS.has(word) &&
-      !/^\d+$/.test(word)
-    )
-    .join(" ")
-    .trim();
-}
-
-// Classifica il tipo di richiesta, tenendo conto della conversazione.
 export function classifyIntent(message, history = []) {
   if (hasExplicitNewsIntent(message)) {
     return "NEWS";
@@ -141,8 +157,6 @@ export function classifyIntent(message, history = []) {
   return "GENERAL";
 }
 
-// Estrae l'argomento della ricerca.
-// Per una richiesta di continuazione recupera l'argomento precedente.
 export function extractSearchTopic(message, history = []) {
   if (isFollowUpRequest(message)) {
     const previousTopic = getPreviousNewsQuery(history);

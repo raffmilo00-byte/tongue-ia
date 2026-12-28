@@ -1,4 +1,3 @@
-
 import {
   INTERPRETATION_PROMPT,
   RELEVANCE_PROMPT,
@@ -27,7 +26,10 @@ const STOP_WORDS = new Set([
   "cercami", "trova", "trovare", "anche", "precedenti",
   "precedente", "passati", "passate", "giorni", "date",
   "data", "pubblicati", "pubblicate", "parlami", "dimmi",
-  "fammi", "spiega", "spiegami", "vorrei", "sapere"
+  "fammi", "spiega", "spiegami", "vorrei", "sapere",
+  "recenti", "recente", "attuali", "attuale", "aggiornate",
+  "aggiornati", "e", "in", "su", "sul", "sulla", "altre",
+  "altri", "altro", "altra"
 ]);
 
 function normalizeText(text) {
@@ -129,9 +131,6 @@ export async function askCloudflare(messages) {
     stream: false,
     max_completion_tokens: 2048,
     temperature: 0.2,
-
-    // Disattiva il ragionamento interno per ottenere
-    // direttamente il testo necessario all'applicazione.
     chat_template_kwargs: {
       enable_thinking: false
     }
@@ -205,14 +204,30 @@ export async function askCloudflare(messages) {
 
 // Interpreta la richiesta considerando anche la cronologia.
 export async function interpretUserRequest(message, history = []) {
-  try {
-    const recentHistory = Array.isArray(history)
-      ? history.slice(-8).filter(item =>
-          ["user", "assistant"].includes(item.role) &&
-          typeof item.content === "string"
-        )
-      : [];
+  const recentHistory = Array.isArray(history)
+    ? history.slice(-8).filter(item =>
+        ["user", "assistant"].includes(item.role) &&
+        typeof item.content === "string"
+      )
+    : [];
 
+  // Prima si applica il riconoscimento deterministico.
+  // Se la richiesta è NEWS, non si rischia che l'AI la classifichi GENERAL.
+  const localIntent = classifyIntent(message, history);
+
+  if (localIntent === "NEWS") {
+    const searchQuery = extractSearchTopic(message, history);
+
+    if (searchQuery) {
+      return {
+        intent: "NEWS",
+        searchQuery
+      };
+    }
+  }
+
+  // Per le richieste non riconosciute localmente si utilizza Cloudflare.
+  try {
     const result = await askCloudflare([
       {
         role: "system",

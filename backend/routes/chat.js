@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import pool from "../db.js";
@@ -12,7 +11,14 @@ import {
 } from "../services/ai.js";
 
 import { buildSources } from "../utils/articles.js";
-import { isFollowUpRequest } from "../utils/intent.js";
+
+import {
+  classifyIntent,
+  extractSearchTopic,
+  isFollowUpRequest,
+  isAnyDateRequest
+} from "../utils/intent.js";
+
 import logger from "../utils/logger.js";
 
 const router = Router();
@@ -32,26 +38,8 @@ function normalizeText(text) {
     .trim();
 }
 
-// Riconosce le richieste che chiedono di non limitare la ricerca
-// alla data precedentemente selezionata.
-function requestsAnyDate(message) {
-  const text = normalizeText(message);
-
-  return [
-    /date precedenti/,
-    /giorni precedenti/,
-    /date passate/,
-    /giorni passati/,
-    /qualsiasi data/,
-    /senza limite di data/,
-    /senza limitazioni temporali/,
-    /anche in passato/,
-    /anche negli anni precedenti/,
-    /notizie precedenti/
-  ].some(pattern => pattern.test(text));
-}
-
-// Rimuove dalla query eventuali riferimenti alla data.
+// Rimuove dalla query eventuali riferimenti alla data
+// e le parole che non descrivono l'argomento.
 function cleanSearchQuery(query) {
   let cleaned = normalizeText(query);
 
@@ -74,7 +62,7 @@ function cleanSearchQuery(query) {
     .replace(/\b20\d{2}\b/g, " ");
 
   cleaned = cleaned
-    .replace(/\b(notizie|notizia|news|aggiornamenti)\b/g, " ")
+    .replace(/\b(notizie|notizia|news|aggiornamenti|articoli|articolo)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -131,28 +119,52 @@ router.post("/", async (req, res) => {
       [currentConversationId]
     );
 
-    // Esclude il messaggio appena inviato: verrà passato separatamente.
+    // Esclude il messaggio appena inviato: viene passato separatamente.
     const previousHistory = history.slice(0, -1);
 
-    // Interpreta la richiesta usando anche i messaggi precedenti.
+    // Prima verifica deterministica dell'intento.
+    const localIntent = classifyIntent(
+      currentMessage,
+      previousHistory
+    );
+
+    // L'AI interpreta le richieste non riconosciute localmente
+    // e fornisce comunque una seconda valutazione.
     const interpretation = await interpretUserRequest(
       currentMessage,
       previousHistory
     );
 
-    const mode = interpretation.intent;
+    // Se il sistema locale riconosce NEWS, questa classificazione
+    // ha la precedenza su un eventuale errore dell'AI.
+    const mode =
+      localIntent === "NEWS"
+        ? "NEWS"
+        : interpretation.intent;
 
     let reply = "";
     let sources = [];
 
     if (mode === "NEWS") {
-      const originalQuery = interpretation.searchQuery;
+      // Recupera l'argomento corrente oppure quello della ricerca precedente.
+      const localQuery = extractSearchTopic(
+        currentMessage,
+        previousHistory
+      );
+
+      const originalQuery =
+        localQuery || interpretation.searchQuery || "";
+
       const searchQuery = cleanSearchQuery(originalQuery);
 
-      // La data è facoltativa.
-      // Se l'utente chiede date precedenti, rimuove il filtro precedente.
+      // La data viene rimossa soltanto quando l'utente chiede
+      // esplicitamente di cercare anche in altre date.
+      const removeDateFilter =
+        isFollowUpRequest(currentMessage) &&
+        isAnyDateRequest(currentMessage);
+
       const selectedDate =
-        requestsAnyDate(currentMessage) && isFollowUpRequest(currentMessage)
+        removeDateFilter
           ? null
           : typeof date === "string" && date.trim()
             ? date.trim()
